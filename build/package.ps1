@@ -24,7 +24,7 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0) { throw "Preloader build failed" }
 }
 $native = Join-Path $repoRoot 'native\GalHeadphoneAudioPlugin\artifacts\win-x64\GalHeadphoneElectronics.dll'
-if (!(Test-Path $native) -or (Get-FileHash $native).Hash -ne '9F744C19F8D0DE853EE363EA3E158ADC793A33A2CEA172CA9A17C33ED0F0D543') { throw 'Pinned native DSP missing or changed' }
+if (!(Test-Path $native) -or (Get-FileHash $native).Hash -ne '8F864389752E5A6DF7497428DD12DE57211CC507EC1998E0FC9155AE1DFB7E4E') { throw 'Pinned native DSP missing or changed' }
 
 $dist = Join-Path $repoRoot "dist"
 $stage = [IO.Path]::GetFullPath((Join-Path $dist "stage"))
@@ -51,6 +51,7 @@ foreach ($document in @("README.md", "MODEL.md", "CHANGELOG.md", "LICENSE")) {
 foreach ($document in @("README.md", "MODEL.md")) {
     $documentPath = Join-Path $stage $document
     $text = [IO.File]::ReadAllText($documentPath)
+    $text = $text.Replace("](README.ru.md)", "](https://github.com/Anamelash/spt-guns-are-loud/blob/v$version/README.ru.md)")
     $text = $text.Replace("](docs/", "](https://github.com/Anamelash/spt-guns-are-loud/blob/v$version/docs/")
     $text = $text.Replace("](build/", "](https://github.com/Anamelash/spt-guns-are-loud/blob/v$version/build/")
     $text = $text.Replace("](assets/", "](https://raw.githubusercontent.com/Anamelash/spt-guns-are-loud/v$version/assets/")

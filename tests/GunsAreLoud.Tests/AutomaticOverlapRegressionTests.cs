@@ -66,7 +66,7 @@ namespace GunsAreLoud.Tests
         public void OnTimeShotsKeepTheirOwnStartEvenOnAShortInterval()
         {
             Assert.That(
-                AutomaticShotTiming.CollapsesOntoPreviousStart(10.05, 10.05, 10.0, 0.1f),
+                AutomaticShotTiming.CollapsesOntoPreviousStart(10.05, false, 10.0, 0.1f),
                 Is.False);
         }
 
@@ -75,7 +75,7 @@ namespace GunsAreLoud.Tests
         {
             Assert.That(
                 AutomaticShotTiming.CollapsesOntoPreviousStart(
-                    10.004, 9.9, double.NegativeInfinity, 0.1f),
+                    10.004, true, double.NegativeInfinity, 0.1f),
                 Is.False);
         }
 
@@ -91,7 +91,7 @@ namespace GunsAreLoud.Tests
             foreach (double requested in new[] { 99.93, 100.0 - 0.03, 99.99 })
             {
                 double resolved = AutomaticShotTiming.ResolveStart(requested, now, lead, true);
-                if (AutomaticShotTiming.CollapsesOntoPreviousStart(resolved, requested, previous, 0.1f))
+                if (AutomaticShotTiming.CollapsesOntoPreviousStart(resolved, resolved > requested, previous, 0.1f))
                 {
                     continue;
                 }
@@ -112,7 +112,7 @@ namespace GunsAreLoud.Tests
 
             Assert.That(resolved, Is.EqualTo(requested).Within(0.000001));
             Assert.That(
-                AutomaticShotTiming.CollapsesOntoPreviousStart(resolved, requested, previous, 0.1f),
+                AutomaticShotTiming.CollapsesOntoPreviousStart(resolved, resolved > requested, previous, 0.1f),
                 Is.False);
         }
 

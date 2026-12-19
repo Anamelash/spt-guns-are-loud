@@ -541,6 +541,7 @@ namespace GunsAreLoud.Client.Patches
                 return;
             }
 
+            ForeignShotDiagnostics.Active?.Enqueued(queue, lastSample, AudioSettings.dspTime);
             if (!_insideLocalShot)
             {
                 // Not our shot. The queue hands out the same sample objects again,
@@ -862,8 +863,11 @@ namespace GunsAreLoud.Client.Patches
                 // A released queue keeps its sample objects for the next sound.
                 // Any tag still on them belongs to a shot that never played.
                 if (queue is SuperBetterAudioQueue superQueue && superQueue._samples != null)
+                {
+                    ForeignShotDiagnostics.Active?.ReleaseQueue(superQueue, AudioSettings.dspTime);
                     foreach (SuperAudioSample sample in superQueue._samples)
                         LocalGunshotSampleRegistry.Forget(sample);
+                }
             }
         }
     }

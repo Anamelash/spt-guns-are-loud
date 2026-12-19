@@ -10,6 +10,42 @@ namespace GunsAreLoud.Client.Audio
         private delegate int ReadInt();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate ulong ReadUInt64();
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate float ReadReduction(int command);
+        private static ReadReduction _reduction;
+
+        // Optional telemetry, independent of the mixer's parameter ABI.
+        // Only query the module already registered at process startup.
+        internal static void SetReductionProbe(bool enabled)
+        {
+            try
+            {
+                if (!enabled)
+                {
+                    _reduction?.Invoke(0);
+                    _reduction = null;
+                    return;
+                }
+                IntPtr module = GetModuleHandleW(ModuleName);
+                if (module == IntPtr.Zero) return;
+                IntPtr pointer = GetProcAddress(module, "GAL_HeadphonesReductionDb");
+                if (pointer == IntPtr.Zero) return;
+                _reduction = (ReadReduction)Marshal.GetDelegateForFunctionPointer(pointer, typeof(ReadReduction));
+                _reduction(1);
+            }
+            catch (Exception error)
+            {
+                _reduction = null;
+                Runtime.ForeignShotDiagnostics.Warn(error);
+            }
+        }
+
+        internal static string ReductionDb()
+        {
+            float value = _reduction?.Invoke(2) ?? -1f;
+            return value == -3f ? "dry" : value < 0f ? "unavailable" :
+                value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+        }
         private static bool? _knownPlayer;
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         private static extern uint GetModuleFileNameW(IntPtr module, System.Text.StringBuilder path, int size);

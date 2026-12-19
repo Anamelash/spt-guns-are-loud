@@ -16,13 +16,22 @@ constexpr float Defaults[ParamCount]={120,11000,6,-24,10,6,.5f,10,150,.98f,0,0,0
 struct EffectData { gal::Processor dsp; std::array<std::atomic<float>,ParamCount> p; unsigned resetGeneration=0; };
 std::atomic<int> instanceCount{0};
 std::atomic<unsigned long long> processedFrames{0};
+// Publish one measurement per completed audio block only while requested.
+// The game thread can turn this off even during a callback.
+constexpr float ProbeOff=-2, ProbeWaiting=-1, ProbeDry=-3;
+std::atomic<float> reductionDb{ProbeOff};
+static_assert(std::atomic<float>::is_always_lock_free);
+void publishReduction(float value) {
+    float previous=reductionDb.load(std::memory_order_relaxed);
+    if(previous!=ProbeOff) reductionDb.compare_exchange_strong(previous,value,std::memory_order_relaxed);
+}
 unsigned generation(float value){return std::isfinite(value)&&value>0?static_cast<unsigned>(value>16777215?16777215:value):0;}
 UNITY_AUDIODSP_RESULT UNITY_AUDIODSP_CALLBACK create(UnityAudioEffectState* s) {
     // malloc + placement new instead of operator new: keeps libstdc++ and winpthreads out of the
     // statically linked DLL. Their thread-control imports made antivirus heuristics flag the file.
     auto* d=static_cast<EffectData*>(std::malloc(sizeof(EffectData))); if(!d) return UNITY_AUDIODSP_ERR_UNSUPPORTED; new(d) EffectData();
     for(int i=0;i<ParamCount;++i) d->p[i].store(Defaults[i]);
-    d->dsp.reset(static_cast<float>(s->samplerate)); s->effectdata=d; instanceCount.fetch_add(1,std::memory_order_relaxed); return UNITY_AUDIODSP_OK;
+    d->dsp.reset(static_cast<float>(s->samplerate)); s->effectdata=d; publishReduction(ProbeWaiting); instanceCount.fetch_add(1,std::memory_order_relaxed); return UNITY_AUDIODSP_OK;
 }
 UNITY_AUDIODSP_RESULT UNITY_AUDIODSP_CALLBACK release(UnityAudioEffectState* s){if(s->effectdata){auto*d=static_cast<EffectData*>(s->effectdata);d->~EffectData();std::free(d);s->effectdata=nullptr;instanceCount.fetch_sub(1,std::memory_order_relaxed);}return UNITY_AUDIODSP_OK;}
 UNITY_AUDIODSP_RESULT UNITY_AUDIODSP_CALLBACK reset(UnityAudioEffectState* s){auto*d=static_cast<EffectData*>(s->effectdata);if(d){d->dsp.reset(static_cast<float>(s->samplerate),d->p[QuietGain].load());d->resetGeneration=generation(d->p[ResetGeneration].load());}return UNITY_AUDIODSP_OK;}
@@ -37,7 +46,9 @@ gal::Parameters snapshot(const EffectData& d){
 UNITY_AUDIODSP_RESULT UNITY_AUDIODSP_CALLBACK process(UnityAudioEffectState* s,float*in,float*out,unsigned len,int ic,int oc){
  auto*d=static_cast<EffectData*>(s->effectdata);if(!d)return UNITY_AUDIODSP_ERR_UNSUPPORTED;
  const unsigned requestedGeneration=generation(d->p[ResetGeneration].load());if(requestedGeneration!=d->resetGeneration){d->dsp.reset(static_cast<float>(s->samplerate),d->p[QuietGain].load());d->resetGeneration=requestedGeneration;}
- const gal::Parameters p=snapshot(*d);d->dsp.process(in,out,len,ic,oc,p);processedFrames.fetch_add(len,std::memory_order_relaxed);return UNITY_AUDIODSP_OK;}
+ const gal::Parameters p=snapshot(*d);d->dsp.process(in,out,len,ic,oc,p);
+ publishReduction(p.wet>0 ? d->dsp.gainReductionDb() : ProbeDry);
+ processedFrames.fetch_add(len,std::memory_order_relaxed);return UNITY_AUDIODSP_OK;}
 UNITY_AUDIODSP_RESULT UNITY_AUDIODSP_CALLBACK setp(UnityAudioEffectState*s,int i,float v){if(i<0||i>=ParamCount)return UNITY_AUDIODSP_ERR_UNSUPPORTED;static_cast<EffectData*>(s->effectdata)->p[i].store(v);return UNITY_AUDIODSP_OK;}
 UNITY_AUDIODSP_RESULT UNITY_AUDIODSP_CALLBACK getp(UnityAudioEffectState*s,int i,float*v,char*str){if(i<0||i>=ParamCount||!v)return UNITY_AUDIODSP_ERR_UNSUPPORTED;*v=static_cast<EffectData*>(s->effectdata)->p[i].load();if(str)std::snprintf(str,16,"%.3g",*v);return UNITY_AUDIODSP_OK;}
 UnityAudioParameterDefinition defs[ParamCount]{}; UnityAudioEffectDefinition effect{}; UnityAudioEffectDefinition* ptrs[]={&effect};
@@ -50,3 +61,8 @@ extern "C" UNITY_AUDIODSP_EXPORT_API int AUDIO_CALLING_CONVENTION UnityGetAudioE
 extern "C" UNITY_AUDIODSP_EXPORT_API int AUDIO_CALLING_CONVENTION GAL_HeadphonesAbiVersion(){return 3;}
 extern "C" UNITY_AUDIODSP_EXPORT_API int AUDIO_CALLING_CONVENTION GAL_HeadphonesInstanceCount(){return instanceCount.load(std::memory_order_relaxed);}
 extern "C" UNITY_AUDIODSP_EXPORT_API unsigned long long AUDIO_CALLING_CONVENTION GAL_HeadphonesProcessedFrames(){return processedFrames.load(std::memory_order_relaxed);}
+extern "C" UNITY_AUDIODSP_EXPORT_API float AUDIO_CALLING_CONVENTION GAL_HeadphonesReductionDb(int command){
+    if(command==0) reductionDb.store(ProbeOff,std::memory_order_relaxed);
+    if(command==1) reductionDb.store(ProbeWaiting,std::memory_order_relaxed);
+    return instanceCount.load(std::memory_order_relaxed)==1 ? reductionDb.load(std::memory_order_relaxed) : ProbeWaiting;
+}

@@ -49,12 +49,15 @@ namespace GunsAreLoud.Client.Runtime
         /// <summary>True when the shot path avoids reflection entirely.</summary>
         internal static bool FastBridgeAccessAvailable => PlayersBridgeRef != null;
 
-        private static BaseSoundPlayer.PlayerBridge Bridge(WeaponSoundPlayer soundPlayer)
+        internal static BaseSoundPlayer.IObserverToPlayerBridge PlayerBridge(WeaponSoundPlayer soundPlayer)
         {
             if (soundPlayer == null) return null;
-            if (PlayersBridgeRef != null) return PlayersBridgeRef(soundPlayer) as BaseSoundPlayer.PlayerBridge;
-            return PlayersBridgeField?.GetValue(soundPlayer) as BaseSoundPlayer.PlayerBridge;
+            if (PlayersBridgeRef != null) return PlayersBridgeRef(soundPlayer);
+            return PlayersBridgeField?.GetValue(soundPlayer) as BaseSoundPlayer.IObserverToPlayerBridge;
         }
+
+        private static BaseSoundPlayer.PlayerBridge Bridge(WeaponSoundPlayer soundPlayer) =>
+            PlayerBridge(soundPlayer) as BaseSoundPlayer.PlayerBridge;
 
         internal static bool TryGetLocalBridge(WeaponSoundPlayer soundPlayer,
             out BaseSoundPlayer.PlayerBridge bridge)

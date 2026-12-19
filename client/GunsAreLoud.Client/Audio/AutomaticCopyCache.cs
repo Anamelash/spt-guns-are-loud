@@ -527,6 +527,19 @@ namespace GunsAreLoud.Client.Audio
             return now - phase / (clipFrequency * (double)Mathf.Max(0.1f, pitch));
         }
 
+        /// <summary>
+        /// Where a source the game has just started begins on the audio clock.
+        /// The game stamps the start when the shot is fired and starts the source
+        /// later in the frame; if the clock has stepped in between, the stamp is
+        /// already in the past and the source begins with the next buffer. A
+        /// source cannot start before the present, so its first round is there
+        /// and not at the stamp.
+        /// </summary>
+        internal static double CalculateStartedBoundary(double scheduledStart, double now)
+        {
+            return Math.Max(scheduledStart, now);
+        }
+
         internal static double CalculateNextBoundaryDelaySeconds(
             int timeSamples,
             int clipSamples,
@@ -567,7 +580,7 @@ namespace GunsAreLoud.Client.Audio
     /// </summary>
     internal sealed class AutomaticBeatTimeline : MonoBehaviour
     {
-        private const double MinimumSchedulingLeadSeconds = 0.004;
+        internal const double MinimumSchedulingLeadSeconds = 0.004;
 
         private static double ClockResolutionSeconds =>
             AudioRuntimeState.BufferFrames / (double)Math.Max(8000, AudioRuntimeState.OutputSampleRate);
@@ -697,79 +710,48 @@ namespace GunsAreLoud.Client.Audio
                 copyB,
                 _source.source1 != null ? _source.source1.volume : 0f,
                 _source.source2 != null ? _source.source2.volume : 0f);
-            double requestedStart = boundary + onsetSeconds;
             double now = AudioSettings.dspTime;
-            int bufferFrames = AudioRuntimeState.BufferFrames;
-            AutomaticShotScheduleResult scheduleResult = AutomaticShotTiming.Classify(
-                requestedStart,
+            AutomaticCopyPlacement placement = _shotTiming.Place(
+                boundary,
+                onsetSeconds,
                 now,
                 MinimumSchedulingLeadSeconds,
-                AutomaticShotTiming.ProvisionalLateTolerance(
-                    bufferFrames, sampleRate, _clockInterval, _tuning.AutomaticLateToleranceScale),
-                AutomaticShotTiming.ProvisionalEarlyTolerance(bufferFrames, sampleRate, _clockInterval));
-            if (scheduleResult == AutomaticShotScheduleResult.TooLate)
+                AudioRuntimeState.BufferFrames,
+                sampleRate,
+                _clockInterval,
+                _tuning.AutomaticLateToleranceScale,
+                _lastScheduledStart);
+            if (placement.Result == AutomaticShotScheduleResult.TooLate)
             {
-                // The clock moves to the present rather than keeping the missed
-                // boundary, so the copies a stall held back are never released
-                // together behind the rounds they belong to — and a clock that has
-                // drifted ahead of the game is put back on the present here.
-                _shotTiming.Rebase(now, _clockInterval);
                 AutomaticScheduleTrace.Record(AutomaticScheduleOutcome.Dropped);
-                DiagnosticShotToken diagnosticShot = context?.DiagnosticShot ?? default;
-                if (DetailedDiagnostics.IsActive(diagnosticShot))
-                    DetailedDiagnostics.Commit(
-                        diagnosticShot,
-                        DiagnosticEventKind.AutomaticTimeline,
-                        $"automatic copy skipped shot={shotIndex}: late by " +
-                        $"{(now + MinimumSchedulingLeadSeconds - requestedStart) * 1000.0:0.0}ms");
+                if (DetailedDiagnostics.Enabled)
+                    ReportNotPlayed(context,
+                        $"automatic copy skipped shot={shotIndex}: late by {placement.LateSeconds * 1000.0:0.0}ms");
                 return false;
             }
-            double earlyBy = 0.0;
-            if (scheduleResult == AutomaticShotScheduleResult.TooEarly)
+            if (placement.Collapsed)
             {
-                // The clock is behind the weapon. Pull this round back to the edge
-                // of the budget — never leave it at a boundary that may lie seconds
-                // ahead, after the trigger has been released. The edge rather than
-                // the present: one reading of the audio clock is a buffer coarse,
-                // and anchoring on it would push the next round past the late budget.
-                earlyBy = requestedStart - now;
-                requestedStart = now + MinimumSchedulingLeadSeconds +
-                    AutomaticShotTiming.ProvisionalEarlyTolerance(bufferFrames, sampleRate, _clockInterval);
-                _shotTiming.Rebase(requestedStart - onsetSeconds, _clockInterval);
-            }
-            double scheduledStart = AutomaticShotTiming.ResolveStart(
-                requestedStart, now, MinimumSchedulingLeadSeconds, true);
-            // A main-thread stall delivers several FireBullet calls in one frame.
-            // Each is late, so each is clamped to the same earliest start and the
-            // copies would sound as one stack instead of a burst. Keep the first.
-            if (AutomaticShotTiming.CollapsesOntoPreviousStart(
-                scheduledStart, requestedStart, _lastScheduledStart, _clockInterval))
-            {
-                _shotTiming.CatchUp(now, _clockInterval);
                 AutomaticScheduleTrace.Record(AutomaticScheduleOutcome.Collapsed);
-                DiagnosticShotToken collapsedShot = context?.DiagnosticShot ?? default;
-                if (DetailedDiagnostics.IsActive(collapsedShot))
-                    DetailedDiagnostics.Commit(
-                        collapsedShot,
-                        DiagnosticEventKind.AutomaticTimeline,
-                        $"automatic copy dropped shot={shotIndex}: late copies collapsed onto " +
-                        $"{(scheduledStart - _lastScheduledStart) * 1000.0:0.0}ms after the previous start");
+                if (DetailedDiagnostics.Enabled)
+                    ReportNotPlayed(context,
+                        $"automatic copy dropped shot={shotIndex}: moved copies collapsed onto " +
+                        $"{(placement.Start - _lastScheduledStart) * 1000.0:0.0}ms after the previous start");
                 return false;
             }
             bool played = PitchedGunshotLayer.PlayCachedAutomaticBeat(
                 _source,
                 _tuning,
-                scheduledStart,
+                placement.Start,
                 copyA,
                 copyB);
             if (played)
             {
-                _lastScheduledStart = scheduledStart;
+                _lastScheduledStart = placement.Start;
                 if (usesFullReport) AutomaticScheduleTrace.RecordAuthoredReport();
                 AutomaticScheduleTrace.Record(
-                    scheduleResult == AutomaticShotScheduleResult.Scheduled
+                    placement.Result == AutomaticShotScheduleResult.Scheduled
                         ? AutomaticScheduleOutcome.Scheduled
-                        : scheduleResult == AutomaticShotScheduleResult.TooEarly
+                        : placement.Result == AutomaticShotScheduleResult.TooEarly
                             ? AutomaticScheduleOutcome.Early
                             : AutomaticScheduleOutcome.Late);
             }
@@ -785,10 +767,25 @@ namespace GunsAreLoud.Client.Audio
                     $"automatic copy timeline shot={shotIndex} played={played} fullReport={usesFullReport} " +
                     $"beat={_beatSeconds * 1000f:0.0}ms clock={_clockInterval * 1000f:0.0}ms " +
                     $"observedPace={_shotTiming.FollowsObservedPace} onset={onsetSeconds * 1000f:0.0}ms " +
-                    $"lead={(requestedStart - now) * 1000.0:0.0}ms earlyBy={earlyBy * 1000.0:0.0}ms " +
-                    $"schedule={scheduleResult} late={Math.Max(0.0, scheduledStart - requestedStart) * 1000.0:0.0}ms");
+                    $"lead={placement.LeadSeconds * 1000.0:0.0}ms earlyBy={placement.EarlySeconds * 1000.0:0.0}ms " +
+                    $"schedule={placement.Result} late={placement.LateSeconds * 1000.0:0.0}ms");
             }
             return played;
+        }
+
+        /// <summary>
+        /// A round that got no copy is rare and is the one thing worth knowing
+        /// about a burst, so it is written whether or not this shot was picked
+        /// for the detailed log.
+        /// </summary>
+        private static void ReportNotPlayed(AutomaticShotContext context, string message)
+        {
+            DiagnosticShotToken shot = context?.DiagnosticShot ?? default;
+            if (DetailedDiagnostics.IsActive(shot))
+                DetailedDiagnostics.Commit(shot, DiagnosticEventKind.AutomaticTimeline, message);
+            else if (DetailedDiagnostics.TryBegin(
+                DiagnosticEventKind.AutomaticTimeline, out DiagnosticReservation reservation))
+                DetailedDiagnostics.Commit(reservation, message);
         }
 
         internal static float CalculateBlendedOnset(

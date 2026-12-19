@@ -174,13 +174,15 @@ namespace GunsAreLoud.Client.Audio
                 return false;
             }
 
+            // The burst's first round is where the game's source really starts,
+            // which is where its copy belongs and where the round clock begins.
             AutomaticBeatTimeline timeline = GalSourceBinding.Of(source).EnsureBeatTimeline();
             return timeline.Begin(
                 source,
                 tuning,
                 clipA,
                 clipB,
-                scheduledStart,
+                AutomaticBeatTiming.CalculateStartedBoundary(scheduledStart, AudioSettings.dspTime),
                 durationSeconds,
                 context);
         }
@@ -244,7 +246,9 @@ namespace GunsAreLoud.Client.Audio
             }
             AutomaticBeatTimeline beat = GalSourceBinding.Of(source).EnsureBeatTimeline();
             if (tuning.AutomaticPitchedRoute != AutomaticPitchedRoute.CachedReport)
-                beat.Bind(source, tuning, clipA, clipB, firstBoundary, tuning.PitchedLayerLoopBeatSeconds);
+                beat.Bind(source, tuning, clipA, clipB,
+                    AutomaticBeatTiming.CalculateStartedBoundary(firstBoundary, AudioSettings.dspTime),
+                    tuning.PitchedLayerLoopBeatSeconds);
         }
 
 

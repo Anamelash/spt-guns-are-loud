@@ -62,84 +62,274 @@ namespace GunsAreLoud.Tests
         }
 
         [Test]
-        public void ProvisionalLateBudgetIsOneBufferOrAQuarterIntervalWhicheverIsShorter()
+        public void LateBudgetIsOneClockStepPlusAQuarterOfTheInterval()
         {
-            // Short buffer, ordinary interval: the buffer is the binding limit.
-            Assert.That(AutomaticShotTiming.ProvisionalLateTolerance(512, 48000, 0.1f),
-                Is.EqualTo(0.010667).Within(0.00001));
-            // Long buffer, fast weapon: a quarter of the interval binds instead,
-            // so a copy can never land in the middle of the following round.
-            Assert.That(AutomaticShotTiming.ProvisionalLateTolerance(2048, 48000, 0.06f),
-                Is.EqualTo(0.015).Within(0.00001));
+            Assert.That(AutomaticShotTiming.ProvisionalLateTolerance(1024, 48000, 0.0923f),
+                Is.EqualTo(0.021333 + 0.023075).Within(0.00001));
+            Assert.That(AutomaticShotTiming.ProvisionalLateTolerance(256, 48000, 0.0667f),
+                Is.EqualTo(0.005333 + 0.016675).Within(0.00001),
+                "A short buffer shortens only the clock's share: what the main thread " +
+                "may be late by does not depend on the buffer.");
             Assert.That(AutomaticShotTiming.ProvisionalLateTolerance(1024, 48000, 0.09f),
-                Is.LessThan(0.0214),
+                Is.LessThan(0.045),
                 "The 1.0.0 budget here was 87ms — most of a whole fire interval.");
         }
 
-        /// <summary>
-        /// Stage 4.8 of the 1.0.1 performance plan. A stalling main thread hands
-        /// the timeline several rounds at once, all of them already in the past.
-        /// None of them may be played behind its own boundary by more than the
-        /// budget, and none may be stacked onto the previous copy's start.
-        /// </summary>
-        [TestCase(0.05)]
-        [TestCase(0.12)]
-        [TestCase(0.25)]
-        public void AStallingFrameNeverReleasesItsHeldBackCopiesAsAVolley(double frameSeconds)
+        [Test]
+        public void TheLateToleranceControlScalesTheIntervalShareAndNeverTheClockStep()
         {
-            const float Beat = 0.09f;
-            double tolerance = AutomaticShotTiming.ProvisionalLateTolerance(1024, 48000, Beat);
-            var timing = new AutomaticShotTiming();
-            double now = 100.0;
-            timing.Begin(now, Beat);
+            double step = AutomaticShotTiming.ClockStepSeconds(1024, 48000);
+            Assert.That(AutomaticShotTiming.ProvisionalLateTolerance(1024, 48000, 0.08f, 2f),
+                Is.EqualTo(step + 0.04).Within(0.00001));
+            Assert.That(AutomaticShotTiming.ProvisionalLateTolerance(1024, 48000, 0.08f, 0.25f),
+                Is.EqualTo(step + 0.005).Within(0.00001));
+            Assert.That(AutomaticShotTiming.ProvisionalLateTolerance(1024, 48000, 0.08f, 0f),
+                Is.EqualTo(step).Within(0.00001),
+                "No setting makes the clock finer than it is: a round reported on " +
+                "time can find it a whole step past the round's place.");
+        }
 
-            var played = new List<double>();
-            double worstLateness = 0.0;
-            int fired = 0, dropped = 0;
-            double weaponClock = now;          // the game fires on its own clock…
-            for (int frame = 0; frame < 60; frame++)
+        // --- The audio clock as the main thread sees it ----------------------
+
+        private const int Rate = 48000;
+        private const double Lead = AutomaticBeatTimeline.MinimumSchedulingLeadSeconds;
+
+        /// <summary>The game starts a local shot's source this long after the stamp: 0.64 m of sound.</summary>
+        private const double SonicDelay = 0.0019;
+
+        /// <summary>
+        /// <c>AudioSettings.dspTime</c> read from the main thread: it stands
+        /// still while a buffer is mixed and then jumps a whole buffer. Tests
+        /// that move the clock continuously cannot see what that does.
+        /// </summary>
+        private sealed class SteppedClock
+        {
+            private readonly double _step;
+            private readonly double _phase;
+
+            internal SteppedClock(int bufferFrames, double phase)
             {
-                double previous = now;
-                now += frameSeconds;           // …the frame only decides when we hear of it.
-                while (weaponClock + Beat <= now)
-                {
-                    weaponClock += Beat;
-                    if (weaponClock <= previous - Beat * 4) continue;
-                    fired++;
-                    double boundary = timing.Advance(Beat);
-                    AutomaticShotScheduleResult result =
-                        AutomaticShotTiming.Classify(boundary, now, 0.0, tolerance);
-                    if (result == AutomaticShotScheduleResult.TooLate)
-                    {
-                        dropped++;
-                        timing.CatchUp(now, Beat);
-                        continue;
-                    }
-
-                    double start = Math.Max(boundary, now);
-                    worstLateness = Math.Max(worstLateness, now - boundary);
-                    if (AutomaticShotTiming.CollapsesOntoPreviousStart(
-                        start, boundary,
-                        played.Count == 0 ? double.NegativeInfinity : played[played.Count - 1],
-                        Beat))
-                    {
-                        timing.CatchUp(now, Beat);
-                        continue;
-                    }
-                    played.Add(start);
-                }
+                _step = AutomaticShotTiming.ClockStepSeconds(bufferFrames, Rate);
+                _phase = phase;
             }
 
-            Assert.That(worstLateness, Is.LessThanOrEqualTo(tolerance + 1e-9),
-                "No copy may be played further behind its round than the budget.");
-            Assert.That(played, Is.Not.Empty,
+            internal double Step => _step;
+
+            internal double Read(double realTime) => Math.Floor((realTime - _phase) / _step) * _step;
+        }
+
+        private sealed class BurstResult
+        {
+            internal readonly List<AutomaticCopyPlacement> Placements = new List<AutomaticCopyPlacement>();
+            internal readonly List<double> Starts = new List<double>();
+            internal int Dropped, Collapsed;
+            internal double WorstLate;
+        }
+
+        /// <summary>
+        /// One burst as the timeline runs it: the first round where the game's
+        /// source starts, every later one on the round clock.
+        /// </summary>
+        /// <param name="calls">When the game reports each round, in real time.</param>
+        /// <param name="playOnGap">From the shot being stamped to its source being started.</param>
+        private static BurstResult FireBurst(
+            SteppedClock clock, int buffer, float reportedBeat, IReadOnlyList<double> calls,
+            double playOnGap, float lateScale = 1f)
+        {
+            var result = new BurstResult();
+            var timing = new AutomaticShotTiming();
+            double previousStart = double.NegativeInfinity;
+            for (int round = 0; round < calls.Count; round++)
+            {
+                double now;
+                double boundary;
+                float interval;
+                if (round == 0)
+                {
+                    double stamp = clock.Read(calls[0]) + SonicDelay;
+                    now = clock.Read(calls[0] + playOnGap);
+                    boundary = AutomaticBeatTiming.CalculateStartedBoundary(stamp, now);
+                    timing.Begin(boundary, reportedBeat);
+                    interval = timing.ObserveRound(now, reportedBeat, clock.Step);
+                }
+                else
+                {
+                    now = clock.Read(calls[round]);
+                    interval = timing.ObserveRound(now, reportedBeat, clock.Step);
+                    boundary = timing.Advance(interval);
+                }
+
+                AutomaticCopyPlacement placement = timing.Place(
+                    boundary, 0.0, now, Lead, buffer, Rate, interval, lateScale, previousStart);
+                result.Placements.Add(placement);
+                if (placement.Result == AutomaticShotScheduleResult.TooLate) { result.Dropped++; continue; }
+                if (placement.Collapsed) { result.Collapsed++; continue; }
+                Assert.That(placement.Start, Is.GreaterThanOrEqualTo(now + Lead - 1e-9),
+                    "A copy cannot be started before the present plus the scheduling lead.");
+                Assert.That(placement.LateSeconds, Is.LessThanOrEqualTo(
+                    AutomaticShotTiming.ProvisionalLateTolerance(buffer, Rate, interval, lateScale) + 1e-9),
+                    "No copy may be played further behind its round than the budget.");
+                if (!double.IsNegativeInfinity(previousStart))
+                    Assert.That(Math.Abs(placement.Start - previousStart),
+                        Is.GreaterThanOrEqualTo(interval * 0.5 - 1e-9),
+                        $"round {round} landed on top of the previous copy");
+                result.WorstLate = Math.Max(result.WorstLate, placement.LateSeconds);
+                result.Starts.Add(placement.Start);
+                previousStart = placement.Start;
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// When the game reports each round of a burst: the frame in which the
+        /// round falls due. A frame that stalls reports every round it held back,
+        /// one after another.
+        /// </summary>
+        private static List<double> ReportTimes(
+            Random random, double fireInterval, int rounds, double frameMin, double frameMax,
+            double stallSeconds = 0.0, int stallEveryFrames = 0)
+        {
+            var calls = new List<double>();
+            double time = 100.0 + random.NextDouble();
+            calls.Add(time);
+            double due = time + fireInterval;
+            int frame = 0;
+            while (calls.Count < rounds)
+            {
+                frame++;
+                time += stallEveryFrames > 0 && frame % stallEveryFrames == 0
+                    ? stallSeconds
+                    : frameMin + random.NextDouble() * (frameMax - frameMin);
+                while (due <= time && calls.Count < rounds)
+                {
+                    calls.Add(time);
+                    due += fireInterval;
+                }
+            }
+            return calls;
+        }
+
+        /// <summary>
+        /// A first round without its copy is heard as a shot without the added
+        /// low end. The game stamps a shot's start when it is fired and starts
+        /// the source a millisecond or two later in the same frame. If the audio
+        /// clock steps in between, the stamp is a whole buffer in the past:
+        /// measured against the stamp the copy looks late by a buffer, although
+        /// the source itself only starts with the next buffer and the copy
+        /// starts right with it. At a 1024-sample buffer that is one first
+        /// round in ten to fifteen, so the round is measured from where the
+        /// source starts.
+        /// </summary>
+        [TestCase(256)]
+        [TestCase(512)]
+        [TestCase(1024)]
+        [TestCase(2048)]
+        public void TheFirstRoundOfABurstAlwaysGetsItsCopy(int buffer)
+        {
+            const float Beat = 0.0923f;
+            double step = AutomaticShotTiming.ClockStepSeconds(buffer, Rate);
+            int steppedBetween = 0;
+            foreach (float scale in new[] { 0.25f, 1f, 4f })
+                for (int phaseIndex = 0; phaseIndex < 256; phaseIndex++)
+                    for (double gap = 0.0; gap <= 0.003001; gap += 0.00025)
+                    {
+                        var clock = new SteppedClock(buffer, step * phaseIndex / 256.0);
+                        const double Fired = 100.0;
+                        double stamp = clock.Read(Fired) + SonicDelay;
+                        double now = clock.Read(Fired + gap);
+                        if (now > stamp)
+                        {
+                            steppedBetween++;
+                            Assert.That(now + Lead - stamp, Is.GreaterThan(step),
+                                "The scenario must reproduce the defect: against the stamp " +
+                                "this copy is more than a whole clock step late.");
+                        }
+
+                        BurstResult burst = FireBurst(clock, buffer, Beat, new[] { Fired }, gap, scale);
+
+                        Assert.That(burst.Dropped + burst.Collapsed, Is.Zero,
+                            $"phase {phaseIndex}/256, gap {gap * 1000:0.00} ms, tolerance {scale * 100:0}%");
+                        Assert.That(burst.WorstLate, Is.LessThanOrEqualTo(Lead + 1e-9),
+                            "The copy starts with the source, the scheduling lead at most behind it.");
+                    }
+
+            Assert.That(steppedBetween, Is.GreaterThan(0),
+                "The sweep must include shots where the clock stepped before the source started.");
+        }
+
+        /// <summary>
+        /// The same clock through a whole burst. A round reported on time can
+        /// find the clock up to a step past its place; with the frame's own
+        /// delay on top, a budget of one step dropped a few percent of the rounds
+        /// of an ordinary burst, and far more on a shorter buffer.
+        /// </summary>
+        [Test]
+        public void ABurstLosesNoCopyToTheClockStepOrToOrdinaryFrames(
+            [Values(256, 512, 1024, 2048)] int buffer,
+            [Values(650, 900)] int roundsPerMinute,
+            [Values(0.0, 0.0017, -0.0017)] double beatError)
+        {
+            double fireInterval = 60.0 / roundsPerMinute;
+            float beat = (float)(fireInterval + beatError);
+            var random = new Random(buffer * 31 + roundsPerMinute);
+            double step = AutomaticShotTiming.ClockStepSeconds(buffer, Rate);
+            int rounds = 0, dropped = 0, collapsed = 0;
+            for (int burstIndex = 0; burstIndex < 400; burstIndex++)
+            {
+                var clock = new SteppedClock(buffer, random.NextDouble() * step);
+                // Frames of 4 to 14 ms: ten milliseconds of jitter, no stall.
+                List<double> calls = ReportTimes(random, fireInterval, 40, 0.004, 0.014);
+                BurstResult burst = FireBurst(clock, buffer, beat, calls, random.NextDouble() * 0.003);
+                rounds += calls.Count;
+                dropped += burst.Dropped;
+                collapsed += burst.Collapsed;
+            }
+
+            // A clock on the game's own beat, or behind a weapon that fires faster,
+            // loses nothing. One that runs ahead of the weapon is put right by the
+            // copy that shows it; before that copy comes, the clock's step can
+            // carry a round past the budget once in several thousand.
+            Assert.That(dropped, Is.LessThanOrEqualTo(beatError < 0.0 ? rounds / 4000 : 0),
+                $"{dropped} of {rounds} rounds lost their copy without a stall.");
+            Assert.That(collapsed, Is.Zero);
+        }
+
+        /// <summary>
+        /// A stalling main thread hands the timeline several rounds at once, all
+        /// of them already in the past. None of them may be played behind its own
+        /// place by more than the budget, and none may be stacked onto another
+        /// copy's start.
+        /// </summary>
+        [Test]
+        public void AStallingFrameNeverReleasesItsHeldBackCopiesAsAVolley(
+            [Values(256, 1024, 2048)] int buffer,
+            [Values(0.05, 0.12, 0.25)] double stallSeconds)
+        {
+            const float Beat = 0.09f;
+            var random = new Random(buffer + (int)(stallSeconds * 1000));
+            double step = AutomaticShotTiming.ClockStepSeconds(buffer, Rate);
+            int rounds = 0, played = 0, dropped = 0, collapsed = 0;
+            for (int burstIndex = 0; burstIndex < 200; burstIndex++)
+            {
+                var clock = new SteppedClock(buffer, random.NextDouble() * step);
+                List<double> calls = ReportTimes(random, Beat, 60, 0.006, 0.012, stallSeconds, 40);
+                // FireBurst itself asserts that no played copy is behind its place by
+                // more than the budget or within half an interval of the previous one.
+                BurstResult burst = FireBurst(clock, buffer, Beat, calls, 0.001);
+                rounds += calls.Count;
+                played += burst.Starts.Count;
+                dropped += burst.Dropped;
+                collapsed += burst.Collapsed;
+            }
+
+            Assert.That(played + dropped + collapsed, Is.EqualTo(rounds));
+            Assert.That(played, Is.GreaterThan(rounds / 3),
                 "Fire must still be heard through a stall: dropping the round that " +
                 "cannot be placed moves the clock to the present, so the next one fits.");
-            Assert.That(played.Count + dropped, Is.EqualTo(fired));
-            for (int index = 1; index < played.Count; index++)
-                Assert.That(played[index] - played[index - 1],
-                    Is.GreaterThanOrEqualTo(Beat * 0.5 - 1e-9),
-                    $"copies {index - 1} and {index} landed on top of each other");
+            if (stallSeconds > AutomaticShotTiming.ProvisionalLateTolerance(buffer, Rate, Beat) + Beat)
+                Assert.That(dropped + collapsed, Is.GreaterThan(0),
+                    "A stall longer than a round and its budget must cost the rounds it held back.");
+            TestContext.WriteLine($"rounds={rounds} played={played} dropped={dropped} collapsed={collapsed}");
         }
 
         /// <summary>
@@ -147,45 +337,89 @@ namespace GunsAreLoud.Tests
         /// error is a millisecond or two per round and always the same sign. Free
         /// running, the clock falls further behind every round until every copy is
         /// past the late budget, and the added low end goes silent a couple of
-        /// seconds into a held burst. Dropping a copy has to put the clock back on
-        /// the present, or the burst never recovers.
+        /// seconds into a held burst. A clock that is behind has to be moved, and
+        /// moving it must not cost the burst its rounds.
         /// </summary>
         [TestCase(0.0017)]   // as measured in the range: ~10 ms per six rounds
         [TestCase(-0.0017)]  // and the same the other way
-        public void AClockThatDriftsFromTheRealFireRateRecoversInsteadOfGoingSilent(
+        public void AClockThatDriftsFromTheRealFireRateIsMovedWithoutLosingRounds(
             double driftPerRound)
         {
             const float ReportedBeat = 0.09f;
+            const int Buffer = 1024;
             double realInterval = ReportedBeat + driftPerRound;
-            double tolerance = AutomaticShotTiming.ProvisionalLateTolerance(
-                1024, 48000, ReportedBeat);
+            double step = AutomaticShotTiming.ClockStepSeconds(Buffer, Rate);
             var timing = new AutomaticShotTiming();
             double now = 500.0;
             timing.Begin(now, ReportedBeat);
 
-            int played = 0, dropped = 0, consecutiveDrops = 0, worstRun = 0;
+            int played = 0, dropped = 0;
+            double previousStart = double.NegativeInfinity, worstLate = 0.0;
             for (int round = 0; round < 200; round++)
             {
                 now += realInterval;
-                double boundary = timing.Advance(ReportedBeat);
-                if (AutomaticShotTiming.Classify(boundary, now, 0.0, tolerance) ==
-                    AutomaticShotScheduleResult.TooLate)
-                {
-                    dropped++;
-                    consecutiveDrops++;
-                    worstRun = Math.Max(worstRun, consecutiveDrops);
-                    timing.Rebase(now, ReportedBeat);
-                    continue;
-                }
-                consecutiveDrops = 0;
+                // The reported beat throughout: the clock is not allowed to learn
+                // the real pace here, only to be corrected.
+                AutomaticCopyPlacement placement = timing.Place(
+                    timing.Advance(ReportedBeat), 0.0, now, Lead, Buffer, Rate, ReportedBeat, 1f, previousStart);
+                if (!placement.Plays) { dropped++; continue; }
                 played++;
+                previousStart = placement.Start;
+                worstLate = Math.Max(worstLate, placement.LateSeconds);
             }
 
-            Assert.That(worstRun, Is.LessThanOrEqualTo(1),
-                "A drifting clock must never drop two rounds in a row: one drop " +
-                "re-anchors it, and the next round is on time again.");
-            Assert.That(played, Is.GreaterThan(150),
-                $"Most of a long burst must still be heard; played {played}, dropped {dropped}.");
+            Assert.That(dropped, Is.Zero,
+                "A clock that is merely running behind is put right by the copy that shows it.");
+            Assert.That(played, Is.EqualTo(200));
+            Assert.That(worstLate, Is.LessThanOrEqualTo(step + Math.Abs(driftPerRound) + 1e-9),
+                "Once a copy is more than a clock step behind, the clock follows it: " +
+                "the lag never builds up towards the budget.");
+        }
+
+        [Test]
+        public void ACopyMoreThanAClockStepBehindTakesTheClockWithItAndOneWithinAStepDoesNot()
+        {
+            const int Buffer = 1024;
+            double step = AutomaticShotTiming.ClockStepSeconds(Buffer, Rate);
+
+            var within = new AutomaticShotTiming();
+            within.Begin(10.0, 0.09f);
+            AutomaticCopyPlacement late = within.Place(
+                within.Advance(0.09f), 0.0, 10.09 + step - Lead - 0.001, Lead, Buffer, Rate, 0.09f, 1f, 10.0);
+            Assert.That(late.Result, Is.EqualTo(AutomaticShotScheduleResult.LateWithinTolerance));
+            Assert.That(within.Advance(0.09f), Is.EqualTo(10.18).Within(0.000001),
+                "Up to one step behind says nothing about the clock: it stays where it is.");
+
+            var beyond = new AutomaticShotTiming();
+            beyond.Begin(10.0, 0.09f);
+            AutomaticCopyPlacement later = beyond.Place(
+                beyond.Advance(0.09f), 0.0, 10.09 + step + 0.005, Lead, Buffer, Rate, 0.09f, 1f, 10.0);
+            Assert.That(later.Plays, Is.True);
+            Assert.That(later.Start, Is.EqualTo(10.09 + step + 0.005 + Lead).Within(0.000001));
+            Assert.That(beyond.Advance(0.09f), Is.EqualTo(later.Start + 0.09).Within(0.000001),
+                "Further behind than a step, the next round follows this copy by an interval.");
+        }
+
+        [Test]
+        public void ARoundBroughtBackFromTooFarAheadCannotStackOntoThePreviousCopy()
+        {
+            const int Buffer = 1024;
+            var timing = new AutomaticShotTiming();
+            timing.Begin(10.0, 0.09f);
+            double early = AutomaticShotTiming.ProvisionalEarlyTolerance(Buffer, Rate, 0.09f);
+
+            // Two rounds reported at the same instant, both far ahead of the
+            // clock: the first is brought back to the edge of the early budget,
+            // the second would be brought back onto the very same start.
+            AutomaticCopyPlacement first = timing.Place(
+                10.5, 0.0, 10.0, Lead, Buffer, Rate, 0.09f, 1f, double.NegativeInfinity);
+            Assert.That(first.Result, Is.EqualTo(AutomaticShotScheduleResult.TooEarly));
+            Assert.That(first.Start, Is.EqualTo(10.0 + Lead + early).Within(0.000001));
+
+            AutomaticCopyPlacement second = timing.Place(
+                timing.Advance(0.09f), 0.0, 10.0, Lead, Buffer, Rate, 0.09f, 1f, first.Start);
+            Assert.That(second.Collapsed, Is.True);
+            Assert.That(second.Plays, Is.False);
         }
 
         /// <summary>
@@ -246,24 +480,17 @@ namespace GunsAreLoud.Tests
                     boundary = timing.Advance(interval);
                 }
 
-                double lateTolerance = AutomaticShotTiming.ProvisionalLateTolerance(Buffer, Rate, interval);
-                double earlyTolerance = AutomaticShotTiming.ProvisionalEarlyTolerance(Buffer, Rate, interval);
-                AutomaticShotScheduleResult result = AutomaticShotTiming.Classify(
-                    boundary, now, MinimumLead, lateTolerance, earlyTolerance);
-                if (result == AutomaticShotScheduleResult.TooLate)
+                AutomaticCopyPlacement placement = timing.Place(
+                    boundary, 0.0, now, MinimumLead, Buffer, Rate, interval, 1f,
+                    double.IsNaN(previousStart) ? double.NegativeInfinity : previousStart);
+                if (!placement.Plays)
                 {
-                    timing.Rebase(now, interval);
                     previousStart = double.NaN;
                     continue;
                 }
-                if (result == AutomaticShotScheduleResult.TooEarly)
-                {
-                    early++;
-                    boundary = now + MinimumLead + earlyTolerance;
-                    timing.Rebase(boundary, interval);
-                }
+                if (placement.Result == AutomaticShotScheduleResult.TooEarly) early++;
 
-                double start = AutomaticShotTiming.ResolveStart(boundary, now, MinimumLead, true);
+                double start = placement.Start;
                 worstLead = Math.Max(worstLead, start - now);
                 played++;
                 if (round >= AutomaticShotTiming.MinimumObservedRounds * 2 && !double.IsNaN(previousStart))

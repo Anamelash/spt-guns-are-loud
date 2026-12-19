@@ -6,7 +6,7 @@
       [string]$Tag = '',
       # Stock: the variant of the game's mixer. Live: the variant of Sound Engine Backport's live mixer.
       [ValidateSet('Stock','Live')][string]$Variant = 'Stock',
-      [string]$SptGameDir = 'D:\Games\SPT_4.1.5',
+      [string]$SptGameDir = 'D:\Games\SPT_4.1.7',
       # The Unity mixer project (see README.md here); reports go to its parent folder.
       [string]$MixerProject = $env:GAL_MIXER_PROJECT)
 $ErrorActionPreference = 'Stop'

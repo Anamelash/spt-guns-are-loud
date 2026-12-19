@@ -25,6 +25,8 @@ namespace GunsAreLoud.Client.Runtime
         /// limited far more loosely than a warning: the pair is the measurement,
         /// and a limiter that drops the second half destroys it.</summary>
         MixerSnapshot,
+        ForeignShot,
+        ForeignDistantShot,
         Count
     }
 
@@ -294,6 +296,37 @@ namespace GunsAreLoud.Client.Runtime
         }
     }
 
+    // Let a whole nearby burst through, including shots in the same frame.
+    // The limit applies only to initial reservations. Related events keep their token.
+    internal sealed class DiagnosticBurstGate
+    {
+        private readonly int _limit;
+        private long _until;
+        private int _used;
+
+        internal DiagnosticBurstGate(int limit) => _limit = limit;
+
+        internal bool TryAcquire(long now)
+        {
+            lock (this)
+            {
+                if (now >= _until)
+                {
+                    _until = now + Stopwatch.Frequency;
+                    _used = 0;
+                }
+                if (_used >= _limit) return false;
+                _used++;
+                return true;
+            }
+        }
+
+        internal void Reset()
+        {
+            lock (this) _until = 0;
+        }
+    }
+
     internal sealed class DetailedDiagnosticSession
     {
         internal const int DefaultQueueCapacity = 1024;
@@ -309,6 +342,8 @@ namespace GunsAreLoud.Client.Runtime
         private readonly DiagnosticRateGate _rateGate =
             new DiagnosticRateGate((int)DiagnosticEventKind.Count);
         private readonly long[] _attempted = new long[(int)DiagnosticEventKind.Count];
+        private readonly DiagnosticBurstGate _nearShots = new DiagnosticBurstGate(36);
+        private readonly DiagnosticBurstGate _distantShots = new DiagnosticBurstGate(6);
         private readonly long[] _accepted = new long[(int)DiagnosticEventKind.Count];
         private readonly long[] _rateLimited = new long[(int)DiagnosticEventKind.Count];
         private readonly AutoResetEvent _signal = new AutoResetEvent(false);
@@ -370,6 +405,8 @@ namespace GunsAreLoud.Client.Runtime
             if (Interlocked.Exchange(ref _detailedEnabled, value) == value) return;
             Interlocked.Increment(ref _generation);
             _rateGate.Reset();
+            _nearShots.Reset();
+            _distantShots.Reset();
             _signal.Set();
         }
 
@@ -380,8 +417,10 @@ namespace GunsAreLoud.Client.Runtime
             int index = (int)kind;
             Interlocked.Increment(ref _attempted[index]);
             long now = Stopwatch.GetTimestamp();
-            long interval = RateLimitTicks(kind);
-            if (!_rateGate.TryAcquire(index, now, interval))
+            bool admitted = kind == DiagnosticEventKind.ForeignShot ? _nearShots.TryAcquire(now) :
+                kind == DiagnosticEventKind.ForeignDistantShot ? _distantShots.TryAcquire(now) :
+                _rateGate.TryAcquire(index, now, RateLimitTicks(kind));
+            if (!admitted)
             {
                 Interlocked.Increment(ref _rateLimited[index]);
                 return false;
@@ -669,6 +708,7 @@ namespace GunsAreLoud.Client.Runtime
 
         internal static void Start(string path)
         {
+            ForeignShotDiagnostics.SetEnabled(false);
             // Close the old file before a replacement writer can receive an
             // event and open the same path. Start is a main-thread lifecycle call;
             // producers safely observe a short null interval.
@@ -677,8 +717,11 @@ namespace GunsAreLoud.Client.Runtime
             Volatile.Write(ref _session, new DetailedDiagnosticSession(path));
         }
 
-        internal static void SetEnabled(bool enabled) =>
+        internal static void SetEnabled(bool enabled)
+        {
             Volatile.Read(ref _session)?.SetDetailedEnabled(enabled);
+            ForeignShotDiagnostics.SetEnabled(enabled);
+        }
 
         internal static bool TryBegin(
             DiagnosticEventKind kind,
@@ -739,6 +782,7 @@ namespace GunsAreLoud.Client.Runtime
 
         internal static bool Shutdown(int timeoutMilliseconds = 250)
         {
+            ForeignShotDiagnostics.SetEnabled(false);
             DetailedDiagnosticSession session = Interlocked.Exchange(ref _session, null);
             return session == null || session.Stop(timeoutMilliseconds);
         }

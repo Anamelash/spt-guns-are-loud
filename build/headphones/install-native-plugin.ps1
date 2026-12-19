@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $supportedGame = 'D:\Games\SPT_4.1.3'
 $baselineGlobalHash = 'E75E77D831BCCCD96981896147F53F572EF78B4AC22FCE1FCBB8DC93AF3079F9'
 # Pinned only after the DLL passed actual Unity 2022.3 Editor registration.
-$pluginHash = '9F744C19F8D0DE853EE363EA3E158ADC793A33A2CEA172CA9A17C33ED0F0D543'
+$pluginHash = '8F864389752E5A6DF7497428DD12DE57211CC507EC1998E0FC9155AE1DFB7E4E'
 $pluginName = 'GalHeadphoneElectronics'
 $scriptRoot = Split-Path -Parent $PSCommandPath
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $scriptRoot '..\..'))

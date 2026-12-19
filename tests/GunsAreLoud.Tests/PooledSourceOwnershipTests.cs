@@ -4,8 +4,11 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.Serialization;
+using Audio.ReverbSubsystem;
 using GunsAreLoud.Client.Audio;
+using GunsAreLoud.Client.Patches;
 using GunsAreLoud.Client.Runtime;
+using HarmonyLib;
 using NUnit.Framework;
 
 namespace GunsAreLoud.Tests
@@ -19,6 +22,37 @@ namespace GunsAreLoud.Tests
     public sealed class PooledSourceOwnershipTests
     {
         private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+
+        [Test]
+        public void RebindHooksCoverBothDryActivationPathsAndSeparateWetPrewarm()
+        {
+            Type dry = typeof(PooledGunshotFilterPatch);
+            var targets = (IEnumerable<MethodBase>)AccessTools.DeclaredMethod(dry, "TargetMethods")
+                .Invoke(null, null);
+            var methods = targets.ToArray();
+            Assert.That(methods, Has.None.Null);
+            Assert.That(methods.Select(m => m.Name), Is.EquivalentTo(new[] { "SetActive", "Enable" }));
+            foreach (MethodBase method in methods)
+            {
+                Assert.That(method.DeclaringType, Is.EqualTo(typeof(SuperSource)));
+                Assert.That(method.GetParameters().Single().ParameterType, Is.EqualTo(typeof(bool)));
+            }
+
+            Type wet = typeof(PooledReverbFilterPatch);
+            var info = wet.GetCustomAttribute<HarmonyPatch>().info;
+            MethodInfo prewarm = AccessTools.DeclaredMethod(info.declaringType, info.methodName);
+            Assert.That(prewarm.DeclaringType, Is.EqualTo(typeof(ReverbSuperSource)));
+            Assert.That(prewarm.Name, Is.EqualTo("Prewarm"));
+            Assert.That(prewarm.GetParameters().First().ParameterType, Is.EqualTo(typeof(UnityEngine.AudioSource)));
+
+            foreach (Type patch in new[] { dry, wet })
+            {
+                var calls = CalledMethods(AccessTools.DeclaredMethod(patch, "Postfix")).ToArray();
+                Assert.That(calls.Select(m => m.Name), Does.Contain(nameof(GalSourceBinding.RestoreDisabledFilters)));
+                Assert.That(calls.Where(m => m.DeclaringType == typeof(GalSourceBinding)).Select(m => m.Name),
+                    Does.Not.Contain(nameof(GalSourceBinding.Of)), "Borrowing a channel must not arm a local shot.");
+            }
+        }
 
         [Test]
         public void RepeatedForeignPlaybackOnTheSameSourceHasNothingToUndo()

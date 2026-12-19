@@ -80,6 +80,32 @@ namespace GunsAreLoud.Client.Audio
 
         internal void MarkArmed() => _armed = true;
 
+        // Unity 2022 can leave a silent insert when an AudioSource comes back
+        // with a disabled OnAudioFilterRead component. Re-register each such
+        // insert after the source is enabled, then leave it bypassed. A single
+        // stale insert anywhere in the chain is enough to silence the channel.
+        // This is independent of Armed, which is already false after release.
+        internal void RestoreDisabledFilters(AudioSource channel)
+        {
+            if (channel == null || !channel.isActiveAndEnabled) return;
+            for (int slot = 0; slot < Channels; slot++)
+            {
+                if (!ReferenceEquals(_channels[slot], channel)) continue;
+                RestoreDisabled(_captures[slot]);
+                RestoreDisabled(_pitchedFilters[slot]);
+                RestoreDisabled(_directFilters[slot]);
+                return;
+            }
+        }
+
+        private static void RestoreDisabled(Behaviour filter)
+        {
+            // An enabled filter may still own a pending capture or a local shot.
+            if (filter == null || filter.enabled) return;
+            filter.enabled = true;
+            filter.enabled = false;
+        }
+
         internal AutomaticPitchedGunshotFilter PitchedFilter(AudioSource channel)
         {
             int slot = Slot(channel);

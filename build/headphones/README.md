@@ -1,4 +1,4 @@
-﻿> Current archive installation uses the included BepInEx preloader and compiled DSP, without game-file patches. The loader requires the exact supported UnityPlayer hash from SPT 4.1.5. Metadata registration instructions below describe the legacy development workflow only.
+﻿> Current archive installation uses the included BepInEx preloader and compiled DSP, without game-file patches. The loader requires the exact supported UnityPlayer hash verified with SPT 4.1.7. Metadata registration instructions below describe the legacy development workflow only.
 
 # Headphone mixer generator
 

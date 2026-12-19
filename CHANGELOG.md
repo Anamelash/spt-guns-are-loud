@@ -1,5 +1,18 @@
 ﻿# Changes from vanilla
 
+## 1.2.2 - missing gunfire from bots
+
+- Fixed a bug that could silence entire bursts from bots partway through a raid, even at point-blank range. Distance and walls still affect how their shots sound.
+- Tested on SPT 4.1.7 with Sound Engine Backport 1.0.3. Replace all three DLLs together when updating. Your settings carry over.
+
+## 1.2.1 - shots that lost their low end
+
+- Fixed the missing bass on single taps in full auto, the first shot of a burst and occasional rounds in the middle. Those shots could sound much quieter than the rest even at a steady frame rate.
+- After a hitch, the mod still skips the extra bass on shots that would play too late. That keeps them from piling up as the game catches up.
+- If you raised `Late Report Tolerance, %` under Low-level & debug to get the bass back, you can return it to the default of 100%.
+- Supported game is SPT 4.1.6.
+- Replacing `GunsAreLoud.Client.dll` is enough for this version; the other two files stay as they are.
+
 ## 1.2.0 - loudness by cartridge, Sound Engine Backport
 
 - How loud your own shot is now follows the cartridge: the muzzle energy of the round and how far the muzzle is from your ear. A pistol sits below an assault rifle, a 7.62×51 battle rifle above it, and a .338 or .50 caliber rifle at the top. Indoors the shot is a little louder. Only the level moves; each recording keeps its own character, tail included.

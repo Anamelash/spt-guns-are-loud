@@ -26,7 +26,7 @@ public static class NativeLoader
             string player = Path.Combine(Paths.GameRootPath, "UnityPlayer.dll");
             if (Hash(player) != "BF491512C0122395C4BA0316B936F22CB2D586BBF320C9417904DAC3C07CC9BE") throw new Exception("Unsupported UnityPlayer hash");
             string dll = Path.Combine(Path.GetDirectoryName(typeof(NativeLoader).Assembly.Location), "GalHeadphoneElectronics.dll");
-            if (Hash(dll) != "9F744C19F8D0DE853EE363EA3E158ADC793A33A2CEA172CA9A17C33ED0F0D543") throw new Exception("Unsupported DSP hash");
+            if (Hash(dll) != "8F864389752E5A6DF7497428DD12DE57211CC507EC1998E0FC9155AE1DFB7E4E") throw new Exception("Unsupported DSP hash");
             IntPtr unity = GetModuleHandleW("UnityPlayer.dll");
             if (unity == IntPtr.Zero) throw new Exception("UnityPlayer not loaded");
 

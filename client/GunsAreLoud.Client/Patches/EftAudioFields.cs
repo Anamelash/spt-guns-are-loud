@@ -25,7 +25,7 @@ namespace GunsAreLoud.Client.Patches
         internal static int LastSource(SuperBetterAudioQueue queue) =>
             queue == null || LastSourceRef == null ? -1 : LastSourceRef(queue);
 
-        private static AccessTools.FieldRef<TObject, TField> Resolve<TObject, TField>(string name)
+        internal static AccessTools.FieldRef<TObject, TField> Resolve<TObject, TField>(string name)
             where TObject : class
         {
             try

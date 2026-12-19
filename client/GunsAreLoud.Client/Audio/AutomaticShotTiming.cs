@@ -223,28 +223,58 @@ namespace GunsAreLoud.Client.Audio
         internal const double LateToleranceIntervalFraction = 0.25;
 
         /// <summary>
-        /// How late a copy may be and still be worth playing: one audio buffer, or
-        /// this share of the fire interval, whichever is shorter.
+        /// One step of the audio clock as the main thread reads it: the clock
+        /// moves a whole buffer at a time.
+        /// </summary>
+        internal static double ClockStepSeconds(int dspBufferFrames, int sampleRate)
+        {
+            return Math.Max(1, dspBufferFrames) / (double)Math.Max(8000, sampleRate);
+        }
+
+        /// <summary>
+        /// How late a copy may be and still be worth playing: one step of the
+        /// audio clock plus this share of the fire interval.
         /// <para>
-        /// The old budget was two buffers plus half an interval — wide enough that
-        /// a main-thread stall was answered with a handful of copies fired off one
-        /// after another, well behind the shots they belong to. A copy that cannot
-        /// be placed inside this window is dropped and the clock is moved to the
-        /// present instead, so the backlog is never replayed as a volley.
+        /// The two terms answer for different things. The main thread learns of
+        /// a round when the game reports it and reads a clock that moves a buffer
+        /// at a time, so a round reported exactly on time can already find the
+        /// clock up to one step past the round's place. That much is how the
+        /// clock works, not a delay. The share of the interval is what the main
+        /// thread itself may be late by — frame time, a short stall — before the
+        /// copy would be heard as a hit of its own.
+        /// </para>
+        /// <para>
+        /// A copy that cannot be placed inside this window is dropped and the
+        /// clock is moved to the present instead, so the rounds a stall held
+        /// back are never replayed as a volley.
         /// </para>
         /// </summary>
-        /// <param name="scale">The F12 control, as a fraction of the budget above.
-        /// It multiplies the finished budget rather than the interval share, so
-        /// the one-buffer term cannot clamp it away: at 1 the budget is exactly
-        /// the shipped one, and above it a copy may land further behind its round
-        /// instead of being dropped.</param>
+        /// <param name="scale">The F12 control, as a fraction of the interval
+        /// share. The clock step is not scaled: no setting can make the clock
+        /// finer than it is.</param>
         internal static double ProvisionalLateTolerance(
             int dspBufferFrames, int sampleRate, float beatSeconds, float scale = 1f)
         {
-            double bufferSeconds = Math.Max(1, dspBufferFrames) / (double)Math.Max(8000, sampleRate);
             double intervalShare =
                 Math.Max(0.001f, beatSeconds) * LateToleranceIntervalFraction;
-            return Math.Min(bufferSeconds, intervalShare) * Math.Max(0f, scale);
+            return ClockStepSeconds(dspBufferFrames, sampleRate) + intervalShare * Math.Max(0f, scale);
+        }
+
+        /// <summary>
+        /// How far behind its place a copy may start with the clock left where
+        /// it is: one clock step, but never more than half the fire interval.
+        /// <para>
+        /// Up to a step behind is what the clock's own coarseness produces, so
+        /// it says nothing about the clock. Past that the main thread is behind
+        /// the clock, and the clock follows the copy. The half-interval limit
+        /// keeps the next round, placed on an unmoved clock, from landing nearer
+        /// to this copy than to its own place when the buffer is long and the
+        /// weapon fast.
+        /// </para>
+        /// </summary>
+        internal static double ClockFollowThreshold(int dspBufferFrames, int sampleRate, float beatSeconds)
+        {
+            return Math.Min(ClockStepSeconds(dspBufferFrames, sampleRate), Math.Max(0.001f, beatSeconds) * 0.5);
         }
 
         /// <summary>
@@ -262,7 +292,7 @@ namespace GunsAreLoud.Client.Audio
         internal static double ProvisionalEarlyTolerance(
             int dspBufferFrames, int sampleRate, float beatSeconds)
         {
-            double bufferSeconds = Math.Max(1, dspBufferFrames) / (double)Math.Max(8000, sampleRate);
+            double bufferSeconds = ClockStepSeconds(dspBufferFrames, sampleRate);
             double interval = Math.Max(0.001f, beatSeconds);
             return Math.Min(bufferSeconds + interval * LateToleranceIntervalFraction, interval * 0.5);
         }
@@ -276,25 +306,141 @@ namespace GunsAreLoud.Client.Audio
         }
 
         /// <summary>
-        /// True when a late shot was pulled forward onto a start that is already
-        /// occupied by the previous copy. Only late shots can collapse: an
-        /// on-time boundary keeps its own place on the timeline even when the
-        /// interval is short.
+        /// True when a copy that was moved off its own place — a late one
+        /// clamped forward to the present, a too-early one brought back to the
+        /// edge of its budget — lands on a start the previous copy already
+        /// occupies. Only moved copies can collapse: one on its own boundary
+        /// keeps its place on the timeline even when the interval is short.
         /// </summary>
         internal static bool CollapsesOntoPreviousStart(
             double resolvedStart,
-            double requestedStart,
+            bool moved,
             double previousStart,
             float beatSeconds)
         {
-            if (double.IsNegativeInfinity(previousStart) ||
-                resolvedStart <= requestedStart + 1e-9)
+            if (!moved || double.IsNegativeInfinity(previousStart))
             {
                 return false;
             }
 
-            double separation = resolvedStart - previousStart;
-            return separation >= 0.0 && separation < Math.Max(0.001f, beatSeconds) * 0.5;
+            return Math.Abs(resolvedStart - previousStart) < Math.Max(0.001f, beatSeconds) * 0.5;
+        }
+
+        /// <summary>
+        /// Decides where one round's copy goes, and moves the clock where the
+        /// round shows it to be wrong.
+        /// <list type="bullet">
+        /// <item>On its place or ahead of it within the early budget: played
+        /// there.</item>
+        /// <item>Further ahead: brought back to the edge of that budget, and the
+        /// clock with it.</item>
+        /// <item>Behind its place within the late budget: played at once. Up to
+        /// <see cref="ClockFollowThreshold"/> behind says nothing about the clock,
+        /// which stays. More than that is the main thread running behind the
+        /// clock, and the next round will most likely follow this one by an
+        /// interval, so the clock follows the copy.</item>
+        /// <item>Later than the late budget: dropped, and the clock is moved to
+        /// the present.</item>
+        /// <item>Moved onto the previous copy's start: dropped as a stack.</item>
+        /// </list>
+        /// </summary>
+        /// <param name="boundary">The round's place on the clock.</param>
+        /// <param name="onsetSeconds">How far into its place the copy's own
+        /// attack is meant to start.</param>
+        /// <param name="previousStart">Where the previous copy of the burst was
+        /// started; negative infinity when there is none.</param>
+        internal AutomaticCopyPlacement Place(
+            double boundary,
+            double onsetSeconds,
+            double now,
+            double minimumLeadSeconds,
+            int dspBufferFrames,
+            int sampleRate,
+            float clockInterval,
+            float lateToleranceScale,
+            double previousStart)
+        {
+            double requestedStart = boundary + onsetSeconds;
+            double earlyTolerance = ProvisionalEarlyTolerance(dspBufferFrames, sampleRate, clockInterval);
+            AutomaticShotScheduleResult result = Classify(
+                requestedStart,
+                now,
+                minimumLeadSeconds,
+                ProvisionalLateTolerance(dspBufferFrames, sampleRate, clockInterval, lateToleranceScale),
+                earlyTolerance);
+            double lateness = Math.Max(0.0, now + Math.Max(0.0, minimumLeadSeconds) - requestedStart);
+            if (result == AutomaticShotScheduleResult.TooLate)
+            {
+                // The clock moves to the present rather than keeping the missed
+                // boundary, so the copies a stall held back are never released
+                // together behind the rounds they belong to.
+                Rebase(now, clockInterval);
+                return new AutomaticCopyPlacement(result, false, double.NaN, lateness, 0.0, requestedStart - now);
+            }
+
+            double earlyBy = 0.0;
+            if (result == AutomaticShotScheduleResult.TooEarly)
+            {
+                // The clock is behind the weapon. Pull this round back to the edge
+                // of the budget — never leave it at a boundary that may lie seconds
+                // ahead, after the trigger has been released. The edge rather than
+                // the present: one reading of the audio clock is a step coarse, and
+                // anchoring on it would put the next round behind its place.
+                earlyBy = requestedStart - now;
+                requestedStart = now + Math.Max(0.0, minimumLeadSeconds) + earlyTolerance;
+                Rebase(requestedStart - onsetSeconds, clockInterval);
+            }
+
+            double start = ResolveStart(requestedStart, now, minimumLeadSeconds, true);
+            double lateBy = Math.Max(0.0, start - requestedStart);
+            bool moved = lateBy > 1e-9 || result == AutomaticShotScheduleResult.TooEarly;
+            // A main-thread stall delivers several rounds in one frame. Each is
+            // moved to the same earliest start, and the copies would sound as one
+            // stack instead of a burst. Keep the first.
+            if (CollapsesOntoPreviousStart(start, moved, previousStart, clockInterval))
+            {
+                CatchUp(now, clockInterval);
+                return new AutomaticCopyPlacement(result, true, start, lateBy, earlyBy, requestedStart - now);
+            }
+
+            if (lateBy > ClockFollowThreshold(dspBufferFrames, sampleRate, clockInterval))
+                Rebase(start - onsetSeconds, clockInterval);
+            return new AutomaticCopyPlacement(result, false, start, lateBy, earlyBy, requestedStart - now);
+        }
+    }
+
+    /// <summary>What the round clock decided for one round's copy.</summary>
+    internal readonly struct AutomaticCopyPlacement
+    {
+        internal readonly AutomaticShotScheduleResult Result;
+
+        /// <summary>The copy was moved onto the previous copy's start and is not played.</summary>
+        internal readonly bool Collapsed;
+
+        /// <summary>Where the copy starts; not a number for a dropped one.</summary>
+        internal readonly double Start;
+
+        /// <summary>How far behind its place the copy starts, or would have started.</summary>
+        internal readonly double LateSeconds;
+
+        /// <summary>How far ahead of the present the copy's place was before it was brought back.</summary>
+        internal readonly double EarlySeconds;
+
+        /// <summary>From the present to the place the copy was asked for; negative when that place has passed.</summary>
+        internal readonly double LeadSeconds;
+
+        internal bool Plays => Result != AutomaticShotScheduleResult.TooLate && !Collapsed;
+
+        internal AutomaticCopyPlacement(
+            AutomaticShotScheduleResult result, bool collapsed, double start,
+            double lateSeconds, double earlySeconds, double leadSeconds)
+        {
+            Result = result;
+            Collapsed = collapsed;
+            Start = start;
+            LateSeconds = lateSeconds;
+            EarlySeconds = earlySeconds;
+            LeadSeconds = leadSeconds;
         }
     }
 }

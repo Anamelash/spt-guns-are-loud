@@ -22,21 +22,32 @@ int main(int argc,char**argv){
  ok=ok&&d[0]->process&&d[0]->create&&d[0]->reset&&d[0]->release;
  UnityAudioEffectState state{};state.structsize=sizeof(state);state.samplerate=48000;
  if(ok)ok=d[0]->create(&state)==UNITY_AUDIODSP_OK&&instances()==1;
+ using Probe=float(AUDIO_CALLING_CONVENTION*)(int);
+ Probe reduction=nullptr;
+ FARPROC probeSymbol=GetProcAddress(h,"GAL_HeadphonesReductionDb");
+ std::memcpy(&reduction,&probeSymbol,sizeof(reduction));
+ ok=ok&&reduction&&reduction(2)==-2;
  for(int i=0;ok&&i<Count;++i){float v=-1;ok=d[0]->getfloatparameter(&state,i,&v,nullptr)==UNITY_AUDIODSP_OK&&v==expected[i].defaultval;}
  ok=ok&&d[0]->setfloatparameter(&state,Count,1)!=UNITY_AUDIODSP_OK;
  float input[512]{},output[512]{};for(float&x:input)x=1;
  if(ok){
   d[0]->setfloatparameter(&state,10,1);d[0]->setfloatparameter(&state,6,0);d[0]->process(&state,input,output,256,2,2);
+  float reference[512];std::memcpy(reference,output,sizeof(output));
+  ok=ok&&reduction(2)==-2&&reduction(1)==-1;
+  d[0]->reset(&state);
+  d[0]->process(&state,input,output,256,2,2);
+  ok=ok&&reduction(2)>0&&std::memcmp(reference,output,sizeof(output))==0;
   for(int fidx=0;fidx<256;++fidx)input[fidx*2]=input[fidx*2+1]=.01f*std::sin(6.2831853f*1000*fidx/48000);
   d[0]->process(&state,input,output,256,2,2);double staleEnergy=0;for(int i=256;i<512;++i)staleEnergy+=output[i]*output[i];
   d[0]->setfloatparameter(&state,10,0);d[0]->setfloatparameter(&state,11,1);d[0]->process(&state,input,output,256,2,2);bool exact=true;for(int i=0;i<512;++i)exact=exact&&output[i]==input[i];
+  ok=ok&&reduction(2)==-3&&reduction(0)==-2;
   d[0]->setfloatparameter(&state,10,1);d[0]->process(&state,input,output,256,2,2);double recoveredEnergy=0;for(int i=256;i<512;++i)recoveredEnergy+=output[i]*output[i];
   bool recovered=recoveredEnergy>staleEnergy*1.4;if(!exact||!recovered)std::cerr<<" reset exact="<<exact<<" staleE="<<staleEnergy<<" recoveredE="<<recoveredEnergy<<'\n';ok=ok&&exact&&recovered&&frames()>=1024;
   // Slot 16 reaches the processor: with silent input the noise control alone makes output.
   float silent[512]{};d[0]->setfloatparameter(&state,16,-60);d[0]->process(&state,silent,output,256,2,2);double noise=0;for(float x:output)noise+=x*x;
   d[0]->setfloatparameter(&state,16,-120);d[0]->setfloatparameter(&state,11,2);d[0]->process(&state,silent,output,256,2,2);double quiet=0;for(float x:output)quiet+=x*x;
   if(!(noise>0&&quiet==0)){std::cerr<<" noise slot energy="<<noise<<" off="<<quiet<<'\n';}
-  ok=ok&&noise>0&&quiet==0;
+  ok=ok&&noise>0&&quiet==0&&reduction(2)==-2;
   d[0]->release(&state);ok=ok&&instances()==0;
  }
  std::cout<<(ok?"PASS":"FAIL")<<" Unity registration ABI 3 and 20 parameters\n"; FreeLibrary(h); return ok?0:1;

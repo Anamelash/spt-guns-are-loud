@@ -8,15 +8,15 @@
 
 The mod builds on EFT's original weapon recordings. Active headsets protect your hearing and change how you hear the world: each model has its own isolation, amplification, sound and response to loud events.
 
-**Version:** 1.2.0
+**Version:** 1.2.2
 
-**Supported game:** SPT 4.1.\*
+**Supported game:** SPT 4.1.\* on Windows x64
 
 [Download](https://github.com/Anamelash/spt-guns-are-loud/releases/latest) · [All releases](https://github.com/Anamelash/spt-guns-are-loud/releases) · [Discord](https://discord.gg/w2DpURxtrf) · [GitHub Issues](https://github.com/Anamelash/spt-guns-are-loud/issues)
 
 ## What you will hear in a raid
 
-- **Your own shots have more weight.** A copy of the original recording pitched an octave lower adds bass and impact. This follows every round of automatic fire at the weapon's actual rate of fire.
+- **Your own shots have more weight.** A copy of the original recording pitched an octave lower adds bass and impact. It follows the weapon's rate of fire, right from the first round of a burst. You hear it even when you tap once with the selector on full auto.
 - **Loudness follows the cartridge.** How loud your own shot is depends on the muzzle energy of the round and on how far the muzzle is from your ear. A pistol sits below an assault rifle, and a .338 or .50 caliber rifle above both. EFT's recordings and replacement sound packs are mastered to different levels, so G.A.L. measures each recording once and brings it to the level of its cartridge: the stock sounds and a sound pack come out at the same loudness.
 - **Your shots are dense.** Most rifle recordings are a short crack with a much quieter room behind it, and at full scale that crack is all a gain can give you. Shot Density rounds the crack off and lets the body and the room of your own shot through at full level, the way most games master their gunshots, so a rifle has the weight of its report and not only its snap. Pistols and shotguns, whose recordings are already dense, are not changed, and the loudness order of the cartridges stays the same. Turn it off to hear the recordings in the shape they were shipped with.
 - **Suppressors and brakes sound like the device you fitted.** The game plays one suppressed recording whatever the can, and it is barely quieter than the unsuppressed one. Here the device's own Loudness rating from the game moves your shot: an integral suppressor or a big can takes it well down, a short moderator only a little, a compensator or a brake raises it. The hearing after-effects follow: suppressed pistol-caliber and intermediate fire leaves no hearing loss or ringing, a brake adds to the dose. `Muzzle Device Influence, dB` under Gunshots sets how much a point of the rating is worth; 0 ignores the devices.
@@ -58,7 +58,7 @@ Vanilla mode shows compressor recovery and gain. Unknown headset models keep van
 
 ## Sound Engine Backport
 
-G.A.L. works together with [Sound Engine Backport](https://github.com/RedTheFoxx/SPT-SEB) (SEB) 1.0.0, including its live gun engine and live mixer. Install both mods as usual; nothing needs to be set.
+G.A.L. works with [Sound Engine Backport](https://github.com/RedTheFoxx/SPT-SEB) (SEB), including its live gun engine and live mixer. We tested this release with SEB 1.0.3 on SPT 4.1.7. Install both mods as usual. No extra setup is needed.
 
 - **Your shots are SEB's recordings with G.A.L. on top.** The added low end, cartridge and muzzle device differences, indoor emphasis, hearing loss, ringing and Gunshot Contrast all apply. SEB's recordings are brought to the same loudness as the stock sounds for the same cartridge, and the added layer follows each shot, including during the first seconds after you pick up a weapon. SEB's Gunshots volume slider stays yours: G.A.L. reads it from SEB's settings and keeps your shots, and their added layer, that much louder or quieter.
 - **Every round is a whole shot.** SEB's live engine plays each round of automatic fire as a complete recording, so each round gets its own added copy. Automatic Weapon Route and Automatic Report Shape do not apply to those weapons; Automatic Report Overlap does.
@@ -68,7 +68,7 @@ G.A.L. works together with [Sound Engine Backport](https://github.com/RedTheFoxx
 
 ## Installation and updates
 
-You need **SPT 4.1.5 on Windows x64**, with the Unity 2022.3.43f1 player shipped with that version. BepInEx 5 is included with SPT. Other Unity player builds are not automatically supported: the preloader checks for the supported game and audio component before loading it.
+You need **SPT 4.1.x on Windows x64**. This release was tested with the Unity 2022.3.43f1 player shipped with SPT 4.1.7. BepInEx 5 is included with SPT. The preloader checks the player build and audio component for compatibility before loading the component.
 
 1. Close the game.
 2. Extract the release archive into your SPT installation folder.
@@ -144,7 +144,7 @@ G.A.L. measures a weapon's recordings when you equip it and keeps the results in
 
 If something sounds wrong, report it on [GitHub](https://github.com/Anamelash/spt-guns-are-loud/issues) with `BepInEx/LogOutput.log` from that session. Include your SPT version, headset and the settings you were using.
 
-For more detail, **Performance Summary Log** and **Log Every Local Shot** under Low-level & debug write to `BepInEx/plugins/GunsAreLoud/GunsAreLoud.Diagnostics.log`. Both are off by default. Log Every Local Shot turns itself off at the next game start; enable it when reproducing a problem.
+For more detail, **Performance Summary Log** and **Log Every Local Shot** under Low-level & debug write to `BepInEx/plugins/GunsAreLoud/GunsAreLoud.Diagnostics.log`. Both are off by default. **Log Every Local Shot** also records gunfire from other shooters, including their nicknames. Enable it before reproducing a problem. It turns itself off at the next game start.
 
 ## Uninstallation
 
@@ -159,7 +159,7 @@ The release archive does not modify `globalgamemanagers` or put files in the gam
 
 ## Scope and limitations
 
-G.A.L. changes the local player's sound and hearing. Ballistics, recoil, damage, health, AI hearing, other players' gunshot sources and EFT's original sound files are unchanged. The headset profiles are client-side; no server-side item changes are needed.
+G.A.L. changes the local player's sound and hearing. The game still handles the distance, direction and muffling of other shooters' gunfire. Ballistics, recoil, damage, health, AI hearing and EFT's original sound files are unchanged. The headset profiles run on the client and require no server-side item changes.
 
 The model uses relative digital audio levels. They are not calibrated sound-pressure measurements and cannot tell you how much real hearing protection equipment provides or how safe real gunfire or blasts are.
 

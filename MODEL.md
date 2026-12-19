@@ -39,6 +39,8 @@ EFT explosion event
 
 The direct level correction is one scalar gain on the source that carries the local shot; it moves the recording's level and nothing else. The low-end layer is derived from the same first-person recording and retains its gun mixer category. The room path tunes EFT's existing pooled reverb sources. The hearing response is applied at the local listener because it represents the player's temporary perception rather than another sound in the world.
 
+EFT can reuse a local shot's direct and room channels for another shooter. When a channel comes back on, G.A.L. briefly enables and disables each of its inactive filters on that channel to restore audio passthrough. Active filters retain their current work. The next shooter inherits no local shot correction, and EFT retains control of distance and occlusion.
+
 ## Gunshot character
 
 ### Pitched copy
@@ -81,14 +83,17 @@ Averaging over the burst divides a single observation's timing error by `n`. Wit
 
 so a twenty-percent difference is followed within eight rounds and a one-percent difference within a few dozen. A gap of more than three beats starts a new measurement.
 
-Each copy is then checked against the present `now` with a minimum scheduling lead of 4 ms:
+The first round of a burst has no clock to stand on. Its place is where the game's own source for that round starts: the start the game scheduled, or the present when that start has already passed, since a source cannot begin in the past. Every later round is placed on the clock from there.
+
+Each copy is then checked against the present `now` with a minimum scheduling lead of 4 ms. `now` is the audio clock as the main thread reads it, and that reading moves one buffer at a time and stands still in between. A round reported exactly on time can therefore already find the clock up to `b` past its place, before the main thread has been late at all:
 
 ```text
-late budget  = min(b, 0.25 * T) * lateToleranceScale
+late budget  = b + 0.25 * T * lateToleranceScale
 early budget = min(b + 0.25 * T, 0.5 * T)
+follow       = min(b, 0.5 * T)
 ```
 
-A copy later than the late budget is skipped, and the clock is moved to the present so the rounds held back by a stalled frame are not released together. A copy further ahead of its round than the early budget is brought back to the edge of that budget, and the clock with it; the round is real, so this copy still plays. Late copies that would land within half an interval of the previous start after clamping are dropped as a stack. At 1024 samples and 48 kHz, `b` is 21.3 ms.
+The late budget has two terms for that reason. `b` is the resolution of the clock and is not scaled; the quarter interval is how far the main thread itself may run behind the round, and `lateToleranceScale` applies to it alone. A copy later than the late budget is skipped, and the clock is moved to the present so the rounds held back by a stalled frame are not released together. A copy within the budget starts as soon as it can; when that is more than `follow` behind its place, the clock moves with it, so the next copy keeps its distance. A copy further ahead of its round than the early budget is brought back to the edge of that budget, and the clock with it; the round is real, so this copy still plays. A copy that had to be moved, whether late or brought back, and would start within half an interval of the previous one is dropped as a stack. At 1024 samples and 48 kHz, `b` is 21.3 ms, and at 650 rounds per minute the late budget is 21.3 + 23.1 = 44.4 ms.
 
 #### Overlap budget
 

@@ -34,7 +34,11 @@ namespace GunsAreLoud.Client.Runtime
         private void Update()
         {
             if (DetailedDiagnostics.TryTakeFailure(out string failure))
+            {
+                ForeignShotDiagnostics.SetEnabled(false);
                 Plugin.Log?.LogWarning("Detailed diagnostics writer disabled: " + failure);
+            }
+            ForeignShotDiagnostics.Active?.Tick();
         }
 
         internal void Shutdown()

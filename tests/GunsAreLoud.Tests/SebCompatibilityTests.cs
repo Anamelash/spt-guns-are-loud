@@ -31,7 +31,8 @@ namespace GunsAreLoud.Tests
         [Test]
         public void FireBulletAndStopFiringLoopRunBeforeSebWhateverTheLoadOrder()
         {
-            foreach (Type patch in new[] { typeof(FireBulletPatch), typeof(StopFiringLoopPatch) })
+            foreach (Type patch in new[] { typeof(FireBulletPatch), typeof(StopFiringLoopPatch),
+                typeof(ForeignFirePatch), typeof(ForeignStopPatch) })
             {
                 HarmonyBefore before = patch.GetCustomAttribute<HarmonyBefore>();
                 Assert.That(before, Is.Not.Null, patch.Name);

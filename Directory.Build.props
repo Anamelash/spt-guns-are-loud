@@ -1,9 +1,9 @@
 <Project>
   <PropertyGroup>
-    <GunsAreLoudVersion>1.2.0</GunsAreLoudVersion>
+    <GunsAreLoudVersion>1.2.2</GunsAreLoudVersion>
     <Version>$(GunsAreLoudVersion)</Version>
     <LangVersion>latest</LangVersion>
     <Deterministic>true</Deterministic>
-    <SptGameDir Condition="'$(SptGameDir)' == ''">D:\Games\SPT_4.1.5</SptGameDir>
+    <SptGameDir Condition="'$(SptGameDir)' == ''">D:\Games\SPT_4.1.7</SptGameDir>
   </PropertyGroup>
 </Project>

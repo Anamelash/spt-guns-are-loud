@@ -13,7 +13,15 @@ namespace GunsAreLoud.Tests
         {
             var file = new ConfigFile(Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".cfg"), false) { SaveOnConfigSet = false };
             var config = new ModConfig(file);
-            var assembly = System.Reflection.Assembly.Load(File.ReadAllBytes(@"D:\Games\SPT_4.1.5\BepInEx\plugins\spt\ConfigurationManager\ConfigurationManager.dll"));
+            string game = typeof(F12OrganizationTests).Assembly
+                .GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+                .Cast<System.Reflection.AssemblyMetadataAttribute>()
+                .FirstOrDefault(attribute => attribute.Key == "SptGameDir")?.Value;
+            string manager = string.IsNullOrEmpty(game) ? null
+                : Path.Combine(game, "BepInEx", "plugins", "spt", "ConfigurationManager", "ConfigurationManager.dll");
+            if (manager == null || !File.Exists(manager))
+                Assert.Ignore("The configuration manager is not installed in the game folder.");
+            var assembly = System.Reflection.Assembly.Load(File.ReadAllBytes(manager));
             var type = assembly.GetType("ConfigurationManager.ConfigSettingEntry", true);
             foreach (var pair in file)
             {

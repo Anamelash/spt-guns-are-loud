@@ -274,7 +274,8 @@ namespace GunsAreLoud.Client.Configuration
                 100f,
                 new ConfigDescription(
                     "How far behind its own round an added report copy may still be played before it is skipped instead. " +
-                    "100% is one audio buffer or a quarter of the fire interval, whichever is shorter — about 21 ms at a 1024-sample buffer. " +
+                    "A copy can always be up to one audio buffer behind, because the audio clock moves a buffer at a time; this sets what is allowed on top of that. " +
+                    "100% is a quarter of the fire interval — about 23 ms at 650 rounds per minute, on top of the 21 ms of a 1024-sample buffer. " +
                     "Raise it if bursts sound thin on a machine with long frames: more copies are kept, but a kept copy lands further behind its round and can be heard as a double hit. " +
                     "Lower it for the opposite trade. The performance summary reports the outcome as autoBeats=on time/late/skipped/collapsed/early. " +
                     EngineNote,
@@ -523,7 +524,7 @@ namespace GunsAreLoud.Client.Configuration
                 "Log Every Local Shot",
                 false,
                 Advanced(
-                    "Writes rate-limited per-shot, routing, normalization, and listener-band diagnostics to GunsAreLoud.Diagnostics.log in the mod's own plugin folder. Enable only while collecting evidence. This switch always resets to off at the next client start."));
+                    "Logs your shots and other shooters' names, clips, playback and occlusion, along with routing, normalization and listener levels. Nearby and distant shots have separate rate limits. See GunsAreLoud.Diagnostics.log in the mod's plugin folder. Enable only while collecting evidence. This switch resets to off at the next client start."));
             // Detailed probes are session-scoped. A persisted F12 value from a
             // previous run must be disabled before any runtime handlers attach.
             DiagnosticShotLog.Value = false;
